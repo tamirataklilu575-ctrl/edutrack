@@ -1,0 +1,28 @@
+{# Choose a class. Teachers pick one of their own; admins pick grade, stream, and section. #}
+{% macro class_picker(grade, stream, section) %}
+{% if current_user.role == 'teacher' %}
+<select name="cls" data-class-select aria-label="Class">
+    {% for c in my_classes %}
+    <option value="{{ c.value }}" {{ 'selected' if c.grade == grade and c.stream == stream and c.section == section }}>{{ c.label }}</option>
+    {% else %}
+    <option value="">No classes assigned</option>
+    {% endfor %}
+</select>
+{% else %}
+<select name="grade" data-grade aria-label="Grade">
+    {% for g in GRADES %}
+    <option value="{{ g }}" {{ 'selected' if grade == g }}>Grade {{ g }}</option>
+    {% endfor %}
+</select>
+<select name="stream" data-stream aria-label="Stream">
+    {% for s in STREAMS %}
+    <option value="{{ s }}" {{ 'selected' if stream == s }}>{{ s }}</option>
+    {% endfor %}
+</select>
+<select name="section" aria-label="Section">
+    {% for s in SECTIONS %}
+    <option value="{{ s }}" {{ 'selected' if section == s }}>Section {{ s }}</option>
+    {% endfor %}
+</select>
+{% endif %}
+{% endmacro %}

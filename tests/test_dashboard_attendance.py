@@ -28,10 +28,10 @@ def save_attendance(client, status, day=TODAY_ISO):
 
 def test_build_today_attendance_counts_and_rate():
     students = [
-        {"id": 1, "grade": 9, "section": "A"},
-        {"id": 2, "grade": 9, "section": "A"},
-        {"id": 3, "grade": 10, "section": "B"},
-        {"id": 4, "grade": 10, "section": "B"},
+        {"id": 1, "grade": 9, "stream": "Common", "section": "A"},
+        {"id": 2, "grade": 9, "stream": "Common", "section": "A"},
+        {"id": 3, "grade": 10, "stream": "Common", "section": "B"},
+        {"id": 4, "grade": 10, "stream": "Common", "section": "B"},
     ]
     rows = [
         {"student_id": 1, "status": "Present"},
@@ -52,7 +52,7 @@ def test_build_today_attendance_counts_and_rate():
 
 
 def test_build_today_attendance_without_records():
-    students = [{"id": 1, "grade": 9, "section": "A"}]
+    students = [{"id": 1, "grade": 9, "stream": "Common", "section": "A"}]
 
     summary = app_module.build_today_attendance(students, [])
 
@@ -62,7 +62,7 @@ def test_build_today_attendance_without_records():
 
 
 def test_build_today_attendance_unknown_status_counts_as_pending():
-    students = [{"id": 1, "grade": 9, "section": "A"}]
+    students = [{"id": 1, "grade": 9, "stream": "Common", "section": "A"}]
     rows = [{"student_id": 1, "status": "Weird"}]
 
     summary = app_module.build_today_attendance(students, rows)

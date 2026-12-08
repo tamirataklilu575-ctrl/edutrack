@@ -278,3 +278,182 @@ def test_a_disabled_school_admin_is_flagged_for_the_owner(owner_client, admin_an
     page = owner_client.get("/owner").data
     assert b"second@example.com" in page
     assert b"Disabled" in page
+
+
+# --------------------------------------------------- Disabling a school admin
+
+
+def admin_id_of(db_path, login_name):
+    return rows(db_path, f"SELECT id FROM users WHERE login = '{login_name}'")[0][0]
+
+
+def test_owner_disables_and_enables_a_school_admin(owner_client, db_path):
+    create_school(owner_client)
+    admin_id = admin_id_of(db_path, "green.admin")
+
+    owner_client.post(f"/owner/users/{admin_id}/active", data={"active": "0"})
+    assert b"This account has been disabled" in login(
+        new_client(), "green.admin", "secret123"
+    ).data
+    assert b"Disabled" in owner_client.get("/owner").data
+
+    owner_client.post(f"/owner/users/{admin_id}/active", data={"active": "1"})
+    assert login(new_client(), "green.admin", "secret123").status_code == 302
+
+
+def test_disabling_an_admin_ends_their_open_session(owner_client, db_path):
+    create_school(owner_client)
+    admin = new_client()
+    login(admin, "green.admin", "secret123")
+    assert admin.get("/").status_code == 200
+
+    owner_client.post(
+        f"/owner/users/{admin_id_of(db_path, 'green.admin')}/active", data={"active": "0"}
+    )
+
+    assert admin.get("/").status_code == 302
+
+
+def test_owner_cannot_disable_teachers_or_themselves(owner_client, admin_and_teacher, db_path):
+    teacher_id = admin_id_of(db_path, "teacher@example.com")
+    owner_id = rows(db_path, "SELECT id FROM users WHERE role = 'owner'")[0][0]
+
+    for target in (teacher_id, owner_id):
+        response = owner_client.post(f"/owner/users/{target}/active", data={"active": "0"})
+        assert response.status_code == 404
+
+
+def test_school_admins_cannot_disable_through_the_owner_route(admin_and_teacher, db_path):
+    admin, _teacher = admin_and_teacher
+    response = admin.post(
+        f"/owner/users/{admin_id_of(db_path, 'boss@example.com')}/active",
+        data={"active": "0"},
+        follow_redirects=True,
+    )
+    assert b"do not have permission" in response.data
+
+
+# ------------------------------------------------------------ Deleting a school
+
+
+def build_school_with_data(owner, name, admin_login):
+    """Create a school and fill it with students, a teacher, and an assignment."""
+    create_school(owner, name=name, login_name=admin_login)
+    admin = new_client()
+    login(admin, admin_login, "secret123")
+    admin.post("/sample-data")
+    add_teacher(admin, f"teacher.of.{admin_login}")
+    teacher_id = rows(
+        app_module.DATABASE, f"SELECT id FROM users WHERE login = 'teacher.of.{admin_login}'"
+    )[0][0]
+    admin.post(f"/users/{teacher_id}/classes/add",
+               data={"grade": "9", "stream": "Common", "sections": ["A"]})
+    return admin
+
+
+def table_counts(db_path):
+    return {
+        table: rows(db_path, f"SELECT COUNT(*) FROM {table}")[0][0]
+        for table in ("schools", "users", "students", "marks", "attendance", "teacher_classes")
+    }
+
+
+def test_wrong_name_deletes_nothing(owner_client, db_path):
+    admin = build_school_with_data(owner_client, "Green Valley", "green.admin")
+    before = table_counts(db_path)
+
+    response = owner_client.post(
+        "/owner/schools/1/delete", data={"confirm_name": "green valley"}, follow_redirects=True
+    )
+
+    assert b"does not match. Nothing was deleted." in response.data
+    assert table_counts(db_path) == before
+    assert admin.get("/students").status_code == 200
+
+
+def test_missing_confirmation_deletes_nothing(owner_client, db_path):
+    build_school_with_data(owner_client, "Green Valley", "green.admin")
+    before = table_counts(db_path)
+
+    owner_client.post("/owner/schools/1/delete", data={})
+
+    assert table_counts(db_path) == before
+
+
+def test_deleting_a_school_removes_all_of_its_data(owner_client, db_path):
+    admin = build_school_with_data(owner_client, "Green Valley", "green.admin")
+    admin.post("/marks", data={"cls": "9|Common|A", "subject": "Mathematics",
+                               "term": "Semester 1", "score_1": "85"})
+    admin.post("/attendance", data={"cls": "9|Common|A", "date": "2026-10-20",
+                                    "status_1": "Present"})
+    assert table_counts(db_path)["marks"] and table_counts(db_path)["attendance"]
+
+    response = owner_client.post(
+        "/owner/schools/1/delete", data={"confirm_name": "Green Valley"}, follow_redirects=True
+    )
+
+    assert b"School &#39;Green Valley&#39; and all its data were deleted." in response.data
+    counts = table_counts(db_path)
+    assert counts["schools"] == 0
+    assert counts["students"] == counts["marks"] == counts["attendance"] == 0
+    assert counts["teacher_classes"] == 0
+    assert counts["users"] == 1  # only the owner is left
+
+
+def test_deleted_schools_accounts_can_no_longer_sign_in(owner_client):
+    admin = build_school_with_data(owner_client, "Green Valley", "green.admin")
+
+    owner_client.post("/owner/schools/1/delete", data={"confirm_name": "Green Valley"})
+
+    assert admin.get("/").status_code == 302  # open session is gone
+    assert b"Invalid login or password." in login(new_client(), "green.admin", "secret123").data
+    assert b"Invalid login or password." in login(
+        new_client(), "teacher.of.green.admin", "secret123"
+    ).data
+
+
+def test_deleting_one_school_leaves_the_others_untouched(owner_client, db_path):
+    build_school_with_data(owner_client, "Green Valley", "green.admin")
+    blue = build_school_with_data(owner_client, "Blue Lake", "blue.admin")
+    blue_before = blue.get("/students/export.csv").data
+
+    owner_client.post("/owner/schools/1/delete", data={"confirm_name": "Green Valley"})
+
+    counts = table_counts(db_path)
+    assert counts["schools"] == 1
+    assert counts["students"] == 5
+    assert counts["teacher_classes"] == 1
+    assert blue.get("/students/export.csv").data == blue_before
+    assert login(new_client(), "blue.admin", "secret123").status_code == 302
+
+
+def test_owner_can_still_sign_in_after_deleting_a_school(owner_client):
+    build_school_with_data(owner_client, "Green Valley", "green.admin")
+    owner_client.post("/owner/schools/1/delete", data={"confirm_name": "Green Valley"})
+
+    assert b"No schools yet." in owner_client.get("/owner").data
+
+
+def test_deleting_a_missing_school_gives_404(owner_client):
+    response = owner_client.post("/owner/schools/99/delete", data={"confirm_name": "x"})
+    assert response.status_code == 404
+
+
+def test_only_the_owner_can_delete_a_school(admin_and_teacher, db_path):
+    admin, teacher = admin_and_teacher
+    before = table_counts(db_path)
+
+    for who in (admin, teacher):
+        response = who.post(
+            "/owner/schools/1/delete", data={"confirm_name": "Test School"}, follow_redirects=True
+        )
+        assert b"do not have permission" in response.data
+
+    assert table_counts(db_path) == before
+
+
+def test_signed_out_visitors_cannot_delete_a_school(client, admin_and_teacher, db_path):
+    before = table_counts(db_path)
+    response = client.post("/owner/schools/1/delete", data={"confirm_name": "Test School"})
+    assert response.status_code == 302
+    assert table_counts(db_path) == before

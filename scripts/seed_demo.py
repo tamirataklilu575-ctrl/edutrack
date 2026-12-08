@@ -4,11 +4,13 @@ Run it from the project folder:
 
     python scripts/seed_demo.py
 
-It creates a school called "Demo School" with an admin account, about 30
-students, one semester of marks, and recent attendance. Running it twice is
-safe: it does nothing if the demo school already exists.
+It creates a school called "Demo School" with an admin account, a teacher
+(assigned to two Grade 9 classes), about 30 students, one semester of marks,
+and recent attendance. Running it twice is safe: it does nothing if the demo
+school already exists.
 
-Demo login:  admin@example.com  /  demo123
+Admin login:    admin@example.com  /  demo123
+Teacher login:  teacher.demo       /  demo123
 """
 
 import random
@@ -20,11 +22,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as app_module  # noqa: E402
+from classes import subjects_for  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 DEMO_SCHOOL_NAME = "Demo School"
 DEMO_LOGIN = "admin@example.com"
 DEMO_PASSWORD = "demo123"
+DEMO_TEACHER_LOGIN = "teacher.demo"
+DEMO_TEACHER_CLASSES = [(9, "Common", "A"), (9, "Common", "B")]
 
 MALE_NAMES = [
     "Abel", "Biruk", "Dagim", "Eyob", "Fikadu",
@@ -39,14 +44,14 @@ FATHER_NAMES = [
     "Lemma", "Mulugeta", "Negash", "Tadesse", "Wolde", "Yilma", "Zewdu",
 ]
 
-# (grade, section, number of students)
+# (grade, stream, section, number of students)
 DEMO_CLASSES = [
-    (9, "A", 8),
-    (9, "B", 4),
-    (10, "A", 5),
-    (10, "B", 4),
-    (11, "A", 4),
-    (12, "C", 4),
+    (9, "Common", "A", 8),
+    (9, "Common", "B", 4),
+    (10, "Common", "A", 5),
+    (10, "Common", "B", 4),
+    (11, "Natural Science", "A", 4),
+    (12, "Social Science", "C", 4),
 ]
 
 TERM = "Semester 1"
@@ -54,11 +59,11 @@ ATTENDANCE_DAYS = 10
 
 
 def make_students():
-    """Return a list of (name, grade, section, gender, phone, status) tuples."""
+    """Return a list of (name, grade, stream, section, gender, phone, status) tuples."""
     students = []
     index = 0
 
-    for grade, section, count in DEMO_CLASSES:
+    for grade, stream, section, count in DEMO_CLASSES:
         for _ in range(count):
             if index % 2 == 0:
                 gender = "Male"
@@ -73,7 +78,7 @@ def make_students():
             status = "Inactive" if index % 13 == 12 else "Active"
 
             students.append(
-                (f"{first} {father}", grade, section, gender, phone, status)
+                (f"{first} {father}", grade, stream, section, gender, phone, status)
             )
             index += 1
 
@@ -98,8 +103,8 @@ def seed_demo_data(today=None):
                 (DEMO_SCHOOL_NAME,),
             ).fetchone()["total"]
             taken = conn.execute(
-                "SELECT COUNT(*) AS total FROM users WHERE login = ?",
-                (DEMO_LOGIN,),
+                "SELECT COUNT(*) AS total FROM users WHERE login IN (?, ?)",
+                (DEMO_LOGIN, DEMO_TEACHER_LOGIN),
             ).fetchone()["total"]
             if exists or taken:
                 return None
@@ -111,15 +116,26 @@ def seed_demo_data(today=None):
                 (DEMO_LOGIN, generate_password_hash(DEMO_PASSWORD), school_id),
             )
 
+            teacher_id = conn.execute(
+                "INSERT INTO users (login, password_hash, role, school_id) "
+                "VALUES (?, ?, 'teacher', ?) RETURNING id",
+                (DEMO_TEACHER_LOGIN, generate_password_hash(DEMO_PASSWORD), school_id),
+            ).fetchone()["id"]
+            conn.executemany(
+                "INSERT INTO teacher_classes (user_id, grade, stream, section) "
+                "VALUES (?, ?, ?, ?)",
+                [(teacher_id, *item) for item in DEMO_TEACHER_CLASSES],
+            )
+
             conn.executemany(
                 "INSERT INTO students "
-                "(school_id, name, grade, section, gender, parent_phone, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(school_id, name, grade, stream, section, gender, parent_phone, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [(school_id, *student) for student in students],
             )
 
             active = conn.execute(
-                "SELECT id, grade, section FROM students "
+                "SELECT id, grade, stream, section FROM students "
                 "WHERE school_id = ? AND status = 'Active' ORDER BY id",
                 (school_id,),
             ).fetchall()
@@ -128,7 +144,7 @@ def seed_demo_data(today=None):
             marks = []
             for student in active:
                 ability = rng.randint(48, 92)
-                for subject in app_module.SUBJECTS:
+                for subject in subjects_for(student["grade"], student["stream"]):
                     score = max(20, min(100, ability + rng.randint(-18, 10)))
                     marks.append((student["id"], subject, TERM, float(score)))
 
@@ -141,7 +157,9 @@ def seed_demo_data(today=None):
                 for student in active:
                     # Leave Grade 9 B blank today, so the dashboard shows a
                     # class that still needs its attendance taken.
-                    is_pending_class = (student["grade"], student["section"]) == (9, "B")
+                    is_pending_class = (
+                        student["grade"], student["stream"], student["section"]
+                    ) == (9, "Common", "B")
                     if day == today and is_pending_class:
                         continue
 
@@ -190,7 +208,8 @@ def main(argv):
         f"Created '{DEMO_SCHOOL_NAME}' with {result['students']} students, "
         f"{result['marks']} marks, and {result['attendance']} attendance records."
     )
-    print(f"Log in with {DEMO_LOGIN} / {DEMO_PASSWORD}")
+    print(f"Admin login:   {DEMO_LOGIN} / {DEMO_PASSWORD}")
+    print(f"Teacher login: {DEMO_TEACHER_LOGIN} / {DEMO_PASSWORD}")
     return 0
 
 

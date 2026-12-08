@@ -1,30 +1,22 @@
 {% extends "base.html" %}
+{% from "_class_picker.html" import class_picker with context %}
 
 {% block title %}Marks{% endblock %}
 
 {% block content %}
 <header class="page-header">
     <h2>Marks</h2>
-    <p>Record student scores by class, subject, and term.</p>
+    <p>Choose a class, then a subject taught in it, and record the scores.</p>
 </header>
 
 <form method="GET" action="{{ url_for('marks') }}" class="search-form filter-wrap">
-    <select name="grade">
-        {% for g in GRADES %}
-        <option value="{{ g }}" {{ 'selected' if grade == g|string }}>Grade {{ g }}</option>
-        {% endfor %}
-    </select>
-    <select name="section">
-        {% for s in SECTIONS %}
-        <option value="{{ s }}" {{ 'selected' if section == s }}>Section {{ s }}</option>
-        {% endfor %}
-    </select>
-    <select name="subject">
-        {% for s in SUBJECTS %}
+    {{ class_picker(grade, stream, section) }}
+    <select name="subject" data-subject aria-label="Subject">
+        {% for s in subjects %}
         <option value="{{ s }}" {{ 'selected' if subject == s }}>{{ s }}</option>
         {% endfor %}
     </select>
-    <select name="term">
+    <select name="term" aria-label="Semester">
         {% for t in TERMS %}
         <option value="{{ t }}" {{ 'selected' if term == t }}>{{ t }}</option>
         {% endfor %}
@@ -32,6 +24,9 @@
     <button type="submit" class="btn">Load</button>
 </form>
 
+{% if denied %}
+<div class="flash flash-error">{{ denied }}</div>
+{% else %}
 <section class="att-summary">
     <span class="att-pill pill-neutral">Marked: {{ summary.count }}</span>
     <span class="att-pill att-present">Average: {{ summary.average }}</span>
@@ -42,8 +37,7 @@
 <section class="panel">
     {% if students %}
     <form method="POST" action="{{ url_for('marks') }}">
-        <input type="hidden" name="grade" value="{{ grade }}">
-        <input type="hidden" name="section" value="{{ section }}">
+        <input type="hidden" name="cls" value="{{ class_value(grade, stream, section) }}">
         <input type="hidden" name="subject" value="{{ subject }}">
         <input type="hidden" name="term" value="{{ term }}">
 
@@ -51,7 +45,7 @@
             <thead>
                 <tr>
                     <th>Name</th>
-                    <th>Score (0-100)</th>
+                    <th>{{ subject }} score (0-100)</th>
                 </tr>
             </thead>
             <tbody>
@@ -77,7 +71,8 @@
         <button type="submit" class="btn save-btn">Save Marks</button>
     </form>
     {% else %}
-    <p>No active students in Grade {{ grade }} Section {{ section }}.</p>
+    <p>No active students in {{ class_name }}.</p>
     {% endif %}
 </section>
+{% endif %}
 {% endblock %}

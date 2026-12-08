@@ -8,29 +8,45 @@
 <header class="page-header page-header-row">
     <div>
         <h2>Students</h2>
-        <p>All registered high school students.</p>
+        <p>{{ 'All registered high school students.' if is_admin else 'Students of your assigned classes.' }}</p>
     </div>
     {% if is_admin %}
     <div class="header-actions">
-        <a href="{{ url_for('students_export', q=query, grade=grade_filter) }}" class="btn btn-outline">Export CSV</a>
+        <a href="{{ url_for('students_export', q=query, grade=grade_filter, stream=stream_filter, section=section_filter) }}" class="btn btn-outline">Export CSV</a>
         <a href="{{ url_for('add_student') }}" class="btn">+ Add Student</a>
     </div>
     {% endif %}
 </header>
 
-<form method="GET" action="{{ url_for('student_list') }}" class="search-form">
+<form method="GET" action="{{ url_for('student_list') }}" class="search-form filter-wrap">
     <input type="text" name="q" value="{{ query }}" placeholder="Search by name...">
-    <select name="grade">
+    <select name="grade" aria-label="Grade">
         <option value="">All grades</option>
         {% for g in GRADES %}
         <option value="{{ g }}" {{ 'selected' if grade_filter == g|string }}>Grade {{ g }}</option>
         {% endfor %}
     </select>
+    <select name="stream" aria-label="Stream">
+        <option value="">All streams</option>
+        {% for s in STREAMS %}
+        <option value="{{ s }}" {{ 'selected' if stream_filter == s }}>{{ s }}</option>
+        {% endfor %}
+    </select>
+    <select name="section" aria-label="Section">
+        <option value="">All sections</option>
+        {% for s in SECTIONS %}
+        <option value="{{ s }}" {{ 'selected' if section_filter == s }}>Section {{ s }}</option>
+        {% endfor %}
+    </select>
     <button type="submit" class="btn">Search</button>
-    {% if query or grade_filter %}
+    {% if query or grade_filter or stream_filter or section_filter %}
     <a href="{{ url_for('student_list') }}" class="btn btn-secondary">Clear</a>
     {% endif %}
 </form>
+
+{% if no_classes %}
+<div class="flash flash-error">You have no classes assigned yet. Please ask your school administrator.</div>
+{% endif %}
 
 <section class="panel">
     <table>
@@ -39,6 +55,7 @@
                 <th>ID</th>
                 <th>Name</th>
                 <th>Grade</th>
+                <th>Stream</th>
                 <th>Section</th>
                 <th>Gender</th>
                 <th>Parent Phone</th>
@@ -52,6 +69,7 @@
                 <td>{{ student.id }}</td>
                 <td>{{ student.name }}</td>
                 <td>{{ student.grade }}</td>
+                <td>{{ student.stream }}</td>
                 <td>{{ student.section }}</td>
                 <td>{{ student.gender }}</td>
                 <td>{{ student.parent_phone or '—' }}</td>
@@ -73,7 +91,7 @@
                 </td>
             </tr>
             {% else %}
-            <tr><td colspan="8">No students found.</td></tr>
+            <tr><td colspan="9">No students found.</td></tr>
             {% endfor %}
         </tbody>
     </table>
@@ -87,7 +105,7 @@
 
     <div class="pagination-links">
         {% if pager.has_prev %}
-        <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, page=pager.page - 1) }}">&laquo; Prev</a>
+        <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, stream=stream_filter or none, section=section_filter or none, page=pager.page - 1) }}">&laquo; Prev</a>
         {% else %}
         <span class="disabled">&laquo; Prev</span>
         {% endif %}
@@ -98,12 +116,12 @@
             {% elif n == pager.page %}
             <span class="current" aria-current="page">{{ n }}</span>
             {% else %}
-            <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, page=n) }}">{{ n }}</a>
+            <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, stream=stream_filter or none, section=section_filter or none, page=n) }}">{{ n }}</a>
             {% endif %}
         {% endfor %}
 
         {% if pager.has_next %}
-        <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, page=pager.page + 1) }}">Next &raquo;</a>
+        <a href="{{ url_for('student_list', q=query or none, grade=grade_filter or none, stream=stream_filter or none, section=section_filter or none, page=pager.page + 1) }}">Next &raquo;</a>
         {% else %}
         <span class="disabled">Next &raquo;</span>
         {% endif %}

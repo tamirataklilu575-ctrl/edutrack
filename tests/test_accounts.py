@@ -3,7 +3,7 @@
 import sqlite3
 
 import app as app_module
-from helpers import add_teacher, login, marks_data
+from helpers import add_teacher, assign_classes, login, marks_data
 
 
 def new_client():
@@ -28,11 +28,15 @@ def test_admin_adds_a_teacher_with_an_email(auth_client):
 
     teacher = new_client()
     assert login(teacher, "new@example.com").status_code == 302
+    # A new teacher sees nothing until an admin assigns a class.
+    assert b"Abebe Kebede" not in teacher.get("/students").data
+    assign_classes(auth_client, "new@example.com", 9, "Common", ["A"])
     assert b"Abebe Kebede" in teacher.get("/students").data
 
 
 def test_admin_adds_a_teacher_with_a_username(auth_client):
     add_teacher(auth_client, "abebe.k")
+    assign_classes(auth_client, "abebe.k", 9, "Common", ["A"])
 
     teacher = new_client()
     assert login(teacher, "abebe.k").status_code == 302

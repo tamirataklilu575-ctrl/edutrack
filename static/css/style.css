@@ -790,3 +790,54 @@ th {
 .wide-panel {
     max-width: 560px;
 }
+/* Class assignment */
+.chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 6px 6px 12px;
+    background: #e0e7ff;
+    color: var(--primary);
+    border-radius: 999px;
+    font-size: 0.9rem;
+}
+
+.chip-remove {
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--primary);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.chip-remove:hover {
+    background: var(--primary);
+    color: #fff;
+}
+
+.section-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+}
+
+.section-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+}

@@ -177,3 +177,76 @@ def test_user_without_a_school_is_treated_as_signed_out(client, db_path):
     response = client.get("/")
     assert response.status_code == 302
     assert "/login" in response.headers["Location"]
+
+
+def test_migration_adds_streams_and_renames_civics(tmp_path, monkeypatch):
+    """A database shaped like the one live before streams existed."""
+    path = tmp_path / "live.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE schools (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'teacher',
+            school_id INTEGER REFERENCES schools (id), active INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE students (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER REFERENCES schools (id),
+            name TEXT NOT NULL, grade INTEGER NOT NULL, section TEXT NOT NULL,
+            gender TEXT NOT NULL, parent_phone TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Active');
+        CREATE TABLE attendance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL,
+            date TEXT NOT NULL, status TEXT NOT NULL, UNIQUE (student_id, date),
+            FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE);
+        CREATE TABLE marks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL,
+            subject TEXT NOT NULL, term TEXT NOT NULL, score REAL NOT NULL,
+            UNIQUE (student_id, subject, term),
+            FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE);
+        INSERT INTO schools (name) VALUES ('My School');
+        INSERT INTO users (login, password_hash, role, school_id) VALUES ('me@example.com', 'x', 'admin', 1);
+        INSERT INTO students (school_id, name, grade, section, gender) VALUES
+            (1, 'Junior', 9, 'A', 'Male'), (1, 'Tenth', 10, 'B', 'Male'),
+            (1, 'Eleventh', 11, 'A', 'Female'), (1, 'Twelfth', 12, 'C', 'Female');
+        INSERT INTO marks (student_id, subject, term, score) VALUES
+            (1, 'Civics', 'Semester 1', 70), (1, 'English', 'Semester 1', 80);
+        """
+    )
+    old.commit()
+    old.close()
+
+    monkeypatch.setattr(app_module, "DATABASE", path)
+    app_module.init_db()
+    app_module.init_db()  # safe to repeat
+
+    check = sqlite3.connect(path)
+    streams = dict(check.execute("SELECT name, stream FROM students").fetchall())
+    subjects = {r[0] for r in check.execute("SELECT subject FROM marks")}
+    students = check.execute("SELECT COUNT(*) FROM students").fetchone()[0]
+    classes_table = check.execute(
+        "SELECT name FROM sqlite_master WHERE name = 'teacher_classes'"
+    ).fetchone()
+    check.close()
+
+    assert streams == {
+        "Junior": "Common",
+        "Tenth": "Common",
+        "Eleventh": "Natural Science",
+        "Twelfth": "Natural Science",
+    }
+    assert subjects == {"Citizenship", "English"}
+    assert students == 4
+    assert classes_table is not None
+
+
+def test_migration_does_not_touch_streams_that_already_exist(db_path):
+    register(None, "boss@example.com")
+    client = app_module.app.test_client()
+    login(client, "boss@example.com")
+    client.post("/sample-data")  # Hana is Grade 12 Social Science
+
+    app_module.init_db()
+
+    page = client.get("/students?stream=Social+Science").data
+    assert b"Hana Girma" in page

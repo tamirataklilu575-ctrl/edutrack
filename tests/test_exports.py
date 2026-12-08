@@ -5,6 +5,7 @@ from datetime import date
 import pytest
 
 import app as app_module
+from classes import COMMON_SUBJECTS
 from csv_tools import build_csv, safe_cell
 from helpers import attendance_data, marks_data
 
@@ -70,8 +71,8 @@ def test_students_export_downloads_csv(admin_client):
     assert "attachment" in response.headers["Content-Disposition"]
 
     text = csv_text(response)
-    assert "ID,Name,Grade,Section,Gender,Parent Phone,Status" in text
-    assert "1,Abebe Kebede,9,A,Male,+251911000001,Active" in text
+    assert "ID,Name,Grade,Stream,Section,Gender,Parent Phone,Status" in text
+    assert "1,Abebe Kebede,9,Common,A,Male,+251911000001,Active" in text
 
 
 def test_students_export_filename_uses_school_date(admin_client):
@@ -91,6 +92,7 @@ def test_students_export_neutralises_formula_names(admin_client):
         data={
             "name": "=SUM(A1)",
             "grade": "9",
+            "stream": "Common",
             "section": "A",
             "gender": "Male",
             "parent_phone": "",
@@ -128,11 +130,12 @@ def test_class_report_export_contents(admin_client):
     )
 
     text = csv_text(response)
-    assert (
-        "Rank,Name,Amharic,English,Mathematics,Physics,Chemistry,Biology,Civics,"
-        "Total,Average,Remark,Result"
-    ) in text
-    assert "1,Abebe Kebede,,,85,,,,,85,85.0,Very Good,Pass" in text
+    subjects = ",".join(COMMON_SUBJECTS)
+    assert f"Rank,Name,{subjects},Total,Average,Remark,Result" in text
+
+    # Mathematics is the third of the 13 subjects; the other 12 are blank.
+    cells = ["", "", "85"] + [""] * 10
+    assert "1,Abebe Kebede," + ",".join(cells) + ",85,85.0,Very Good,Pass" in text
     assert "Subject Average" in text
 
 
@@ -149,16 +152,16 @@ def test_marks_export(admin_client):
     admin_client.post("/marks", data=marks_data())
 
     text = csv_text(admin_client.get("/export/marks.csv"))
-    assert "Student ID,Name,Grade,Section,Term,Subject,Score" in text
-    assert "1,Abebe Kebede,9,A,Semester 1,Mathematics,85" in text
+    assert "Student ID,Name,Grade,Stream,Section,Term,Subject,Score" in text
+    assert "1,Abebe Kebede,9,Common,A,Semester 1,Mathematics,85" in text
 
 
 def test_attendance_export(admin_client):
     admin_client.post("/attendance", data=attendance_data("Present"))
 
     text = csv_text(admin_client.get("/export/attendance.csv"))
-    assert "Student ID,Name,Grade,Section,Date,Status" in text
-    assert "1,Abebe Kebede,9,A,2026-10-20,Present" in text
+    assert "Student ID,Name,Grade,Stream,Section,Date,Status" in text
+    assert "1,Abebe Kebede,9,Common,A,2026-10-20,Present" in text
 
 
 def test_teacher_cannot_export_marks_or_attendance(teacher):

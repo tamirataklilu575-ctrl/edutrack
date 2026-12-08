@@ -3,7 +3,7 @@
 import pytest
 
 import app as app_module
-from helpers import add_teacher, load_sample, login, register
+from helpers import add_teacher, assign_classes, load_sample, login, register
 
 
 @pytest.fixture(autouse=True)
@@ -47,8 +47,9 @@ def auth_client(client):
 def admin_and_teacher(db_path):
     """Two signed-in clients from the same school: its admin and one teacher.
 
-    The admin is boss@example.com and the teacher is teacher@example.com. The
-    school has the sample students (IDs 1 to 5).
+    The admin is boss@example.com and the teacher is teacher@example.com, who is
+    assigned to Grade 9 section A only. The school has the sample students
+    (IDs 1 to 5); only student 1 (Abebe) is in the teacher's class.
     """
     admin = app_module.app.test_client()
     teacher = app_module.app.test_client()
@@ -57,6 +58,7 @@ def admin_and_teacher(db_path):
     login(admin, "boss@example.com")
     load_sample(admin)
     add_teacher(admin, "teacher@example.com")
+    assign_classes(admin, "teacher@example.com", 9, "Common", ["A"])
     login(teacher, "teacher@example.com")
     return admin, teacher
 

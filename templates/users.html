@@ -5,7 +5,7 @@
 {% block content %}
 <header class="page-header">
     <h2>Users</h2>
-    <p>People who can sign in to {{ current_user.school_name }}. Teachers cannot change their own login or password; you manage that here.</p>
+    <p>People who can sign in to {{ current_user.school_name }}. Teachers use only the classes you assign to them, and they cannot change their own login or password.</p>
 </header>
 
 <section class="panel section-gap">
@@ -28,6 +28,7 @@
                 <th>Login</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>Classes</th>
                 <th>Actions</th>
             </tr>
         </thead>
@@ -48,6 +49,15 @@
                     <span class="badge {{ 'badge-active' if user.active else 'badge-inactive' }}">
                         {{ 'Active' if user.active else 'Disabled' }}
                     </span>
+                </td>
+                <td>
+                    {% if user.role == 'teacher' %}
+                    <a class="table-link" href="{{ url_for('teacher_classes_page', user_id=user.id) }}">
+                        {{ class_counts.get(user.id, 0) }} assigned &middot; Manage
+                    </a>
+                    {% else %}
+                    All classes
+                    {% endif %}
                 </td>
                 <td>
                     {% if user.id != current_user.id %}
@@ -76,6 +86,11 @@
                             <input type="hidden" name="active" value="1">
                             <button type="submit" class="btn btn-small">Enable</button>
                             {% endif %}
+                        </form>
+
+                        <form method="POST" action="{{ url_for('delete_user', user_id=user.id) }}"
+                              onsubmit="return confirm('Delete this account permanently? This cannot be undone.');">
+                            <button type="submit" class="btn btn-small btn-danger">Delete</button>
                         </form>
                     </div>
                     {% else %}

@@ -21,6 +21,21 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from classes import (
+    ALL_STREAMS,
+    COMMON,
+    GRADES,
+    NATURAL,
+    SECTIONS,
+    class_label,
+    class_value,
+    curriculum_for_pages,
+    is_senior,
+    normalize_class,
+    parse_class_value,
+    streams_for,
+    subjects_for,
+)
 from csv_tools import build_csv
 from pagination import paginate
 
@@ -42,21 +57,11 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 # UTC, so "today" is calculated with this offset instead.
 SCHOOL_UTC_OFFSET_HOURS = 3
 
-# Allowed values for student fields.
-GRADES = (9, 10, 11, 12)
-SECTIONS = ("A", "B", "C", "D")
+# Allowed values for student fields. Grades, streams, sections, and subjects
+# live in classes.py.
 GENDERS = ("Male", "Female")
 VALID_STATUSES = ("Active", "Inactive")
 ATTENDANCE_STATUSES = ("Present", "Absent", "Late")
-SUBJECTS = (
-    "Amharic",
-    "English",
-    "Mathematics",
-    "Physics",
-    "Chemistry",
-    "Biology",
-    "Civics",
-)
 TERMS = ("Semester 1", "Semester 2")
 ROLES = ("admin", "teacher")  # the "owner" role is created from environment variables
 PASS_MARK = 50
@@ -82,13 +87,13 @@ OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "")
 # Name given to the school that adopts data created before schools existed.
 LEGACY_SCHOOL_NAME = "My School"
 
-# (name, grade, section, gender, parent_phone, status)
+# (name, grade, stream, section, gender, parent_phone, status)
 SAMPLE_STUDENTS = [
-    ("Abebe Kebede", 9, "A", "Male", "+251911000001", "Active"),
-    ("Meron Bekele", 9, "B", "Female", "+251911000002", "Active"),
-    ("Selam Tadesse", 10, "B", "Female", "+251911000003", "Active"),
-    ("Dawit Alemu", 11, "A", "Male", "", "Inactive"),
-    ("Hana Girma", 12, "C", "Female", "+251911000005", "Active"),
+    ("Abebe Kebede", 9, "Common", "A", "Male", "+251911000001", "Active"),
+    ("Meron Bekele", 9, "Common", "B", "Female", "+251911000002", "Active"),
+    ("Selam Tadesse", 10, "Common", "B", "Female", "+251911000003", "Active"),
+    ("Dawit Alemu", 11, "Natural Science", "A", "Male", "", "Inactive"),
+    ("Hana Girma", 12, "Social Science", "C", "Female", "+251911000005", "Active"),
 ]
 
 
@@ -197,8 +202,8 @@ def insert_sample_students(conn, school_id):
     """Add the sample students to one school."""
     conn.executemany(
         "INSERT INTO students "
-        "(school_id, name, grade, section, gender, parent_phone, status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "(school_id, name, grade, stream, section, gender, parent_phone, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [(school_id, *student) for student in SAMPLE_STUDENTS],
     )
 
@@ -287,6 +292,7 @@ def init_db():
                     school_id INTEGER REFERENCES schools (id),
                     name TEXT NOT NULL,
                     grade INTEGER NOT NULL,
+                    stream TEXT NOT NULL DEFAULT 'Common',
                     section TEXT NOT NULL,
                     gender TEXT NOT NULL,
                     parent_phone TEXT NOT NULL DEFAULT '',
@@ -322,6 +328,21 @@ def init_db():
                 """
             )
 
+            conn.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS teacher_classes (
+                    id {pk},
+                    user_id INTEGER NOT NULL,
+                    grade INTEGER NOT NULL,
+                    stream TEXT NOT NULL,
+                    section TEXT NOT NULL,
+                    UNIQUE (user_id, grade, stream, section),
+                    FOREIGN KEY (user_id) REFERENCES users (id)
+                        ON DELETE CASCADE
+                )
+                """
+            )
+
             # Migration: accounts used to sign in with an "email" column. The
             # same column now holds an email OR a username, so it is renamed.
             user_columns = column_names(conn, "users")
@@ -336,6 +357,21 @@ def init_db():
                         f"ALTER TABLE {table} "
                         "ADD COLUMN school_id INTEGER REFERENCES schools (id)"
                     )
+
+            # Migration: students get a stream. Grades 9 and 10 are "Common".
+            # Existing grade 11 and 12 students become Natural Science until an
+            # admin edits them. The old "Civics" subject is now "Citizenship".
+            if "stream" not in column_names(conn, "students"):
+                conn.execute(
+                    "ALTER TABLE students "
+                    "ADD COLUMN stream TEXT NOT NULL DEFAULT 'Common'"
+                )
+                conn.execute(
+                    "UPDATE students SET stream = ? WHERE grade >= 11", (NATURAL,)
+                )
+                conn.execute(
+                    "UPDATE marks SET subject = 'Citizenship' WHERE subject = 'Civics'"
+                )
 
             # Migration: accounts can be disabled (1 = active, 0 = disabled).
             if "active" not in column_names(conn, "users"):
@@ -377,8 +413,11 @@ def today_local():
 
 @app.before_request
 def load_current_user():
-    """Load the signed-in user, their role, and their school for this request."""
+    """Load the signed-in user, their role, their school, and their classes."""
     g.user = None
+    # None means "all classes" (admins). A teacher gets the list of classes an
+    # admin assigned to them, which may be empty.
+    g.allowed_classes = None
     if request.endpoint == "static":
         return
 
@@ -395,6 +434,16 @@ def load_current_user():
             "WHERE u.id = ?",
             (user_id,),
         ).fetchone()
+
+        if g.user is not None and g.user["role"] == "teacher":
+            rows = conn.execute(
+                "SELECT grade, stream, section FROM teacher_classes "
+                "WHERE user_id = ? ORDER BY grade, stream, section",
+                (user_id,),
+            ).fetchall()
+            g.allowed_classes = [
+                (row["grade"], row["stream"], row["section"]) for row in rows
+            ]
     finally:
         conn.close()
 
@@ -406,7 +455,25 @@ def load_current_user():
         or (g.user["school_id"] is None and g.user["role"] != "owner")
     ):
         g.user = None
+        g.allowed_classes = None
         session.clear()
+
+
+def class_choices():
+    """Return the classes a teacher may pick from, ready for a drop-down list."""
+    allowed = getattr(g, "allowed_classes", None)
+    if allowed is None:
+        return []
+    return [
+        {
+            "value": class_value(*item),
+            "label": class_label(*item),
+            "grade": item[0],
+            "stream": item[1],
+            "section": item[2],
+        }
+        for item in allowed
+    ]
 
 
 @app.context_processor
@@ -416,11 +483,16 @@ def inject_options():
         "current_user": getattr(g, "user", None),
         "GRADES": GRADES,
         "SECTIONS": SECTIONS,
+        "STREAMS": ALL_STREAMS,
         "GENDERS": GENDERS,
         "STATUSES": VALID_STATUSES,
         "ATTENDANCE_STATUSES": ATTENDANCE_STATUSES,
-        "SUBJECTS": SUBJECTS,
         "TERMS": TERMS,
+        "curriculum": curriculum_for_pages(),
+        "my_classes": class_choices(),
+        "class_label": class_label,
+        "class_value": class_value,
+        "is_senior": is_senior,
     }
 
 
@@ -486,11 +558,70 @@ def school_id():
     return g.user["school_id"]
 
 
+def scope_clause(alias=""):
+    """Return (sql, params) limiting students to the classes this user may see.
+
+    Admins see every class. A teacher sees only the classes assigned to them,
+    and a teacher with no classes sees nothing. Use it in every query that
+    reads students, or anything attached to a student.
+    """
+    allowed = g.allowed_classes
+    if allowed is None:
+        return "1 = 1", []
+    if not allowed:
+        return "1 = 0", []
+
+    prefix = f"{alias}." if alias else ""
+    one_class = f"({prefix}grade = ? AND {prefix}stream = ? AND {prefix}section = ?)"
+    params = [value for item in allowed for value in item]
+    return "(" + " OR ".join([one_class] * len(allowed)) + ")", params
+
+
+def can_access_class(grade, stream, section):
+    """Return True if the signed-in user may use this class."""
+    allowed = g.allowed_classes
+    return allowed is None or (grade, stream, section) in allowed
+
+
+def class_access_problem(grade, stream, section):
+    """Return a message if the user may not use this class, otherwise None."""
+    if g.allowed_classes is not None and not g.allowed_classes:
+        return (
+            "You have no classes assigned yet. "
+            "Please ask your school administrator."
+        )
+    if not can_access_class(grade, stream, section):
+        return "You are not assigned to that class."
+    return None
+
+
+def read_class_selection(source):
+    """Return the (grade, stream, section) a page should show.
+
+    A teacher picks one of their own classes ("cls"); an admin chooses a grade,
+    a stream, and a section. A class that does not exist is fixed up quietly.
+    Whether the user may use it is checked separately.
+    """
+    raw = source.get("cls", "")
+    parsed = parse_class_value(raw) if raw else None
+    if parsed:
+        return parsed
+
+    # A teacher who has not picked anything starts on their first class.
+    if g.allowed_classes and not source.get("grade"):
+        return g.allowed_classes[0]
+
+    return normalize_class(
+        source.get("grade"), source.get("stream"), source.get("section")
+    )
+
+
 def read_student_form():
     """Read and clean the student form fields from the request."""
     return {
         "name": request.form.get("name", "").strip(),
         "grade": request.form.get("grade", "").strip(),
+        "stream": request.form.get("stream", "").strip(),
         "section": request.form.get("section", "").strip(),
         "gender": request.form.get("gender", "").strip(),
         "parent_phone": request.form.get("parent_phone", "").strip(),
@@ -512,9 +643,14 @@ def validate_student(form):
 
     if form["grade"] not in [str(g) for g in GRADES]:
         errors["grade"] = "Please choose a grade between 9 and 12."
+    elif form["stream"] not in streams_for(int(form["grade"])):
+        if is_senior(int(form["grade"])):
+            errors["stream"] = "Please choose Natural Science or Social Science."
+        else:
+            errors["stream"] = "Grades 9 and 10 have no stream."
 
     if form["section"] not in SECTIONS:
-        errors["section"] = "Please choose a valid section."
+        errors["section"] = "Please choose a section from A to J."
 
     if form["gender"] not in GENDERS:
         errors["gender"] = "Please choose a gender."
@@ -601,12 +737,13 @@ def build_today_attendance(active_students, attendance_rows):
             status = "Pending"
         counts[status] += 1
 
-        key = (student["grade"], student["section"])
+        key = (student["grade"], student["stream"], student["section"])
         class_row = classes.setdefault(
             key,
             {
                 "grade": key[0],
-                "section": key[1],
+                "stream": key[1],
+                "section": key[2],
                 "total": 0,
                 "Present": 0,
                 "Absent": 0,
@@ -635,9 +772,10 @@ def build_today_attendance(active_students, attendance_rows):
     }
 
 
-def build_class_report(class_students, mark_rows):
+def build_class_report(class_students, mark_rows, subjects):
     """Compute per-student results, per-subject statistics, and class totals.
 
+    ``subjects`` are the subjects taught in this class.
     Returns a tuple: (rows, subject_stats, summary).
     Rows are sorted by rank; students with no marks come last.
     """
@@ -652,7 +790,7 @@ def build_class_report(class_students, mark_rows):
         scores = scores_by_student.get(student["id"], {})
 
         cells = []
-        for subject in SUBJECTS:
+        for subject in subjects:
             score = scores.get(subject)
             cells.append(
                 {
@@ -698,7 +836,7 @@ def build_class_report(class_students, mark_rows):
 
     # Statistics for each subject across the whole class.
     subject_stats = []
-    for subject in SUBJECTS:
+    for subject in subjects:
         values = [
             scores_by_student.get(student["id"], {}).get(subject)
             for student in class_students
@@ -884,10 +1022,17 @@ def user_list():
             "WHERE school_id = ? ORDER BY id",
             (school_id(),),
         ).fetchall()
+        counts = conn.execute(
+            "SELECT tc.user_id AS user_id, COUNT(*) AS total "
+            "FROM teacher_classes tc JOIN users u ON u.id = tc.user_id "
+            "WHERE u.school_id = ? GROUP BY tc.user_id",
+            (school_id(),),
+        ).fetchall()
     finally:
         conn.close()
 
-    return render_template("users.html", users=users)
+    class_counts = {row["user_id"]: row["total"] for row in counts}
+    return render_template("users.html", users=users, class_counts=class_counts)
 
 
 @app.route("/users/add", methods=["POST"])
@@ -1020,6 +1165,136 @@ def set_user_active(user_id):
     return redirect(url_for("user_list"))
 
 
+@app.route("/users/<int:user_id>/delete", methods=["POST"])
+@admin_required
+def delete_user(user_id):
+    """Permanently remove another account of this school."""
+    if user_id == g.user["id"]:
+        flash("You cannot delete your own account.", "error")
+        return redirect(url_for("user_list"))
+
+    conn = get_db()
+    try:
+        target = other_user_in_school(conn, user_id)
+        # The teacher's class assignments are removed with the account.
+        with conn:
+            conn.execute(
+                "DELETE FROM users WHERE id = ? AND school_id = ?",
+                (user_id, school_id()),
+            )
+    finally:
+        conn.close()
+
+    flash(f"Account deleted for {target['login']}.", "success")
+    return redirect(url_for("user_list"))
+
+
+def teacher_of_this_school(conn, user_id):
+    """Return a teacher of this school, or None after setting a message.
+
+    Class assignments only make sense for teachers: admins can use every class.
+    """
+    target = other_user_in_school(conn, user_id)
+    if target["role"] != "teacher":
+        flash("Only teachers are assigned to classes. Admins can use every class.", "error")
+        return None
+    return target
+
+
+@app.route("/users/<int:user_id>/classes")
+@admin_required
+def teacher_classes_page(user_id):
+    """Show the classes of one teacher, with forms to add or remove classes."""
+    conn = get_db()
+    try:
+        target = teacher_of_this_school(conn, user_id)
+        if target is None:
+            return redirect(url_for("user_list"))
+        rows = conn.execute(
+            "SELECT grade, stream, section FROM teacher_classes "
+            "WHERE user_id = ? ORDER BY grade, stream, section",
+            (user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assigned = [
+        {
+            "value": class_value(r["grade"], r["stream"], r["section"]),
+            "label": class_label(r["grade"], r["stream"], r["section"]),
+        }
+        for r in rows
+    ]
+    return render_template("teacher_classes.html", teacher=target, assigned=assigned)
+
+
+@app.route("/users/<int:user_id>/classes/add", methods=["POST"])
+@admin_required
+def add_teacher_classes(user_id):
+    """Assign a teacher to one or more sections of a grade (and stream)."""
+    sections = [s for s in request.form.getlist("sections") if s in SECTIONS]
+    if not sections:
+        flash("Choose at least one section.", "error")
+        return redirect(url_for("teacher_classes_page", user_id=user_id))
+
+    # A stream that does not fit the grade is corrected, never stored wrongly.
+    grade, stream, _section = normalize_class(
+        request.form.get("grade"), request.form.get("stream"), "A"
+    )
+
+    conn = get_db()
+    try:
+        target = teacher_of_this_school(conn, user_id)
+        if target is None:
+            return redirect(url_for("user_list"))
+
+        added = 0
+        with conn:
+            for section in sections:
+                cursor = conn.execute(
+                    "INSERT INTO teacher_classes (user_id, grade, stream, section) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (user_id, grade, stream, section) DO NOTHING",
+                    (user_id, grade, stream, section),
+                )
+                added += cursor.rowcount
+    finally:
+        conn.close()
+
+    if added:
+        flash(f"{added} class(es) assigned to {target['login']}.", "success")
+    else:
+        flash("Those classes were already assigned.", "error")
+    return redirect(url_for("teacher_classes_page", user_id=user_id))
+
+
+@app.route("/users/<int:user_id>/classes/remove", methods=["POST"])
+@admin_required
+def remove_teacher_class(user_id):
+    """Take one class away from a teacher."""
+    parsed = parse_class_value(request.form.get("cls", ""))
+    if parsed is None:
+        flash("That class is not valid.", "error")
+        return redirect(url_for("teacher_classes_page", user_id=user_id))
+
+    conn = get_db()
+    try:
+        target = teacher_of_this_school(conn, user_id)
+        if target is None:
+            return redirect(url_for("user_list"))
+        with conn:
+            conn.execute(
+                "DELETE FROM teacher_classes "
+                "WHERE user_id = ? AND grade = ? AND stream = ? AND section = ?",
+                (user_id, *parsed),
+            )
+    finally:
+        conn.close()
+
+    flash("Class removed.", "success")
+    return redirect(url_for("teacher_classes_page", user_id=user_id))
+
+
 # --------------------------------------------------------------- Owner routes
 
 
@@ -1123,6 +1398,63 @@ def owner_reset_admin_password(user_id):
     return redirect(url_for("owner_home"))
 
 
+@app.route("/owner/users/<int:user_id>/active", methods=["POST"])
+@owner_required
+def owner_set_admin_active(user_id):
+    """Disable or re-enable a school's admin."""
+    wanted = request.form.get("active") == "1"
+
+    conn = get_db()
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE users SET active = ? "
+                "WHERE id = ? AND role = 'admin' AND school_id IS NOT NULL",
+                (1 if wanted else 0, user_id),
+            )
+        if cursor.rowcount == 0:
+            abort(404)
+    finally:
+        conn.close()
+
+    flash("Admin enabled." if wanted else "Admin disabled.", "success")
+    return redirect(url_for("owner_home"))
+
+
+@app.route("/owner/schools/<int:target_school_id>/delete", methods=["POST"])
+@owner_required
+def owner_delete_school(target_school_id):
+    """Permanently delete a school and everything in it.
+
+    The owner must type the school's exact name, so this cannot happen by
+    accident. Students (with their marks and attendance), all accounts of the
+    school, and their class assignments are removed.
+    """
+    typed = request.form.get("confirm_name", "").strip()
+
+    conn = get_db()
+    try:
+        school = conn.execute(
+            "SELECT id, name FROM schools WHERE id = ?", (target_school_id,)
+        ).fetchone()
+        if school is None:
+            abort(404)
+
+        if typed != school["name"]:
+            flash("The name you typed does not match. Nothing was deleted.", "error")
+            return redirect(url_for("owner_home"))
+
+        with conn:
+            conn.execute("DELETE FROM students WHERE school_id = ?", (target_school_id,))
+            conn.execute("DELETE FROM users WHERE school_id = ?", (target_school_id,))
+            conn.execute("DELETE FROM schools WHERE id = ?", (target_school_id,))
+    finally:
+        conn.close()
+
+    flash(f"School '{school['name']}' and all its data were deleted.", "success")
+    return redirect(url_for("owner_home"))
+
+
 # ------------------------------------------------------------- Student routes
 
 
@@ -1131,18 +1463,21 @@ def owner_reset_admin_password(user_id):
 def dashboard():
     """Render the main dashboard with statistics and today's attendance."""
     today = today_local()
+    scope, scope_params = scope_clause()
+    scope_s, scope_s_params = scope_clause("s")
 
     conn = get_db()
     try:
         all_students = conn.execute(
-            "SELECT * FROM students WHERE school_id = ? ORDER BY id DESC",
-            (school_id(),),
+            f"SELECT * FROM students WHERE school_id = ? AND {scope} "
+            "ORDER BY id DESC",
+            [school_id(), *scope_params],
         ).fetchall()
         today_rows = conn.execute(
             "SELECT a.student_id AS student_id, a.status AS status "
             "FROM attendance a JOIN students s ON s.id = a.student_id "
-            "WHERE a.date = ? AND s.school_id = ?",
-            (today.isoformat(), school_id()),
+            f"WHERE a.date = ? AND s.school_id = ? AND {scope_s}",
+            [today.isoformat(), school_id(), *scope_s_params],
         ).fetchall()
     finally:
         conn.close()
@@ -1151,7 +1486,7 @@ def dashboard():
 
     total = len(all_students)
     active = len(active_students)
-    classes = len({(s["grade"], s["section"]) for s in all_students})
+    classes = len({(s["grade"], s["stream"], s["section"]) for s in all_students})
 
     by_grade = []
     for grade in GRADES:
@@ -1173,6 +1508,7 @@ def dashboard():
         today_attendance=build_today_attendance(active_students, today_rows),
         today_iso=today.isoformat(),
         today_label=today.strftime("%A, %B %d, %Y"),
+        no_classes=g.allowed_classes is not None and not g.allowed_classes,
     )
 
 
@@ -1203,14 +1539,17 @@ def load_sample_data():
 @app.route("/students")
 @login_required
 def student_list():
-    """Render one page of students, filtered by name and/or grade."""
+    """Render one page of students (only the classes this user may see)."""
     query = request.args.get("q", "").strip()
     grade_filter = request.args.get("grade", "").strip()
+    stream_filter = request.args.get("stream", "").strip()
+    section_filter = request.args.get("section", "").strip()
     # A missing or non-numeric page number falls back to page 1.
     requested_page = request.args.get("page", 1, type=int)
 
-    conditions = ["school_id = ?"]
-    params = [school_id()]
+    scope, scope_params = scope_clause()
+    conditions = ["school_id = ?", scope]
+    params = [school_id(), *scope_params]
 
     if query:
         # LOWER() on both sides gives a case-insensitive search in both databases.
@@ -1221,6 +1560,16 @@ def student_list():
         params.append(int(grade_filter))
     else:
         grade_filter = ""
+    if stream_filter in ALL_STREAMS:
+        conditions.append("stream = ?")
+        params.append(stream_filter)
+    else:
+        stream_filter = ""
+    if section_filter in SECTIONS:
+        conditions.append("section = ?")
+        params.append(section_filter)
+    else:
+        section_filter = ""
 
     where = " WHERE " + " AND ".join(conditions)
 
@@ -1235,7 +1584,7 @@ def student_list():
         results = conn.execute(
             "SELECT * FROM students"
             + where
-            + " ORDER BY grade, section, name, id LIMIT ? OFFSET ?",
+            + " ORDER BY grade, stream, section, name, id LIMIT ? OFFSET ?",
             [*params, STUDENTS_PER_PAGE, pager["offset"]],
         ).fetchall()
     finally:
@@ -1246,7 +1595,10 @@ def student_list():
         students=results,
         query=query,
         grade_filter=grade_filter,
+        stream_filter=stream_filter,
+        section_filter=section_filter,
         pager=pager,
+        no_classes=g.allowed_classes is not None and not g.allowed_classes,
     )
 
 
@@ -1258,6 +1610,7 @@ def add_student():
     form = {
         "name": "",
         "grade": "9",
+        "stream": COMMON,
         "section": "A",
         "gender": "Male",
         "parent_phone": "",
@@ -1274,12 +1627,14 @@ def add_student():
                 with conn:
                     conn.execute(
                         "INSERT INTO students "
-                        "(school_id, name, grade, section, gender, parent_phone, status) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "(school_id, name, grade, stream, section, gender, "
+                        "parent_phone, status) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             school_id(),
                             form["name"],
                             int(form["grade"]),
+                            form["stream"],
                             form["section"],
                             form["gender"],
                             form["parent_phone"],
@@ -1311,6 +1666,7 @@ def edit_student(student_id):
         form = {
             "name": student["name"],
             "grade": str(student["grade"]),
+            "stream": student["stream"],
             "section": student["section"],
             "gender": student["gender"],
             "parent_phone": student["parent_phone"],
@@ -1324,12 +1680,13 @@ def edit_student(student_id):
             if not errors:
                 with conn:
                     conn.execute(
-                        "UPDATE students SET name = ?, grade = ?, section = ?, "
-                        "gender = ?, parent_phone = ?, status = ? "
+                        "UPDATE students SET name = ?, grade = ?, stream = ?, "
+                        "section = ?, gender = ?, parent_phone = ?, status = ? "
                         "WHERE id = ? AND school_id = ?",
                         (
                             form["name"],
                             int(form["grade"]),
+                            form["stream"],
                             form["section"],
                             form["gender"],
                             form["parent_phone"],
@@ -1374,11 +1731,15 @@ def report_card(student_id):
     if term not in TERMS:
         term = TERMS[0]
 
+    scope, scope_params = scope_clause()
+
     conn = get_db()
     try:
+        # A teacher only finds students of their own classes; any other student
+        # looks exactly like a student that does not exist.
         student = conn.execute(
-            "SELECT * FROM students WHERE id = ? AND school_id = ?",
-            (student_id, school_id()),
+            f"SELECT * FROM students WHERE id = ? AND school_id = ? AND {scope}",
+            [student_id, school_id(), *scope_params],
         ).fetchone()
         if student is None:
             abort(404)
@@ -1394,21 +1755,29 @@ def report_card(student_id):
             (student_id,),
         ).fetchall()
 
-        # Average per classmate (same school, grade, and section) for ranking.
+        # Average per classmate (same school, grade, stream, and section).
         class_rows = conn.execute(
             "SELECT m.student_id AS student_id, AVG(m.score) AS average "
             "FROM marks m JOIN students s ON s.id = m.student_id "
-            "WHERE s.school_id = ? AND s.grade = ? AND s.section = ? "
-            "AND s.status = 'Active' AND m.term = ? GROUP BY m.student_id",
-            (school_id(), student["grade"], student["section"], term),
+            "WHERE s.school_id = ? AND s.grade = ? AND s.stream = ? "
+            "AND s.section = ? AND s.status = 'Active' AND m.term = ? "
+            "GROUP BY m.student_id",
+            (
+                school_id(),
+                student["grade"],
+                student["stream"],
+                student["section"],
+                term,
+            ),
         ).fetchall()
     finally:
         conn.close()
 
+    subjects = subjects_for(student["grade"], student["stream"])
     scores = {row["subject"]: row["score"] for row in mark_rows}
 
     subject_rows = []
-    for subject in SUBJECTS:
+    for subject in subjects:
         score = scores.get(subject)
         if score is None:
             subject_rows.append({"subject": subject, "score": "—", "result": "—"})
@@ -1417,6 +1786,9 @@ def report_card(student_id):
             subject_rows.append(
                 {"subject": subject, "score": f"{score:g}", "result": result}
             )
+
+    # Marks for a subject this class does not study are left out.
+    scores = {name: value for name, value in scores.items() if name in subjects}
 
     average = None
     average_text = "—"
@@ -1452,6 +1824,7 @@ def report_card(student_id):
     return render_template(
         "report_card.html",
         student=student,
+        class_name=class_label(student["grade"], student["stream"], student["section"]),
         term=term,
         subject_rows=subject_rows,
         has_marks=bool(scores),
@@ -1464,41 +1837,34 @@ def report_card(student_id):
     )
 
 
-def read_class_filters():
-    """Read and validate the grade, section, and term from the URL."""
-    grade = request.args.get("grade", "9")
-    if grade not in [str(g) for g in GRADES]:
-        grade = "9"
-
-    section = request.args.get("section", "A")
-    if section not in SECTIONS:
-        section = "A"
-
-    term = request.args.get("term", TERMS[0])
-    if term not in TERMS:
-        term = TERMS[0]
-
-    return grade, section, term
+def read_term(source):
+    """Read the semester from the URL or form, falling back to the first."""
+    term = source.get("term", TERMS[0])
+    return term if term in TERMS else TERMS[0]
 
 
-def fetch_class_report_data(grade, section, term):
+def fetch_class_students(conn, grade, stream, section):
+    """Load the active students of one class in this school."""
+    return conn.execute(
+        "SELECT * FROM students "
+        "WHERE school_id = ? AND grade = ? AND stream = ? AND section = ? "
+        "AND status = 'Active' ORDER BY name, id",
+        (school_id(), grade, stream, section),
+    ).fetchall()
+
+
+def fetch_class_report_data(grade, stream, section, term):
     """Load one class's active students and marks, limited to this school."""
     conn = get_db()
     try:
-        class_students = conn.execute(
-            "SELECT * FROM students "
-            "WHERE school_id = ? AND grade = ? AND section = ? "
-            "AND status = 'Active' ORDER BY name, id",
-            (school_id(), int(grade), section),
-        ).fetchall()
-
+        class_students = fetch_class_students(conn, grade, stream, section)
         mark_rows = conn.execute(
             "SELECT m.student_id AS student_id, m.subject AS subject, "
             "m.score AS score "
             "FROM marks m JOIN students s ON s.id = m.student_id "
-            "WHERE s.school_id = ? AND s.grade = ? AND s.section = ? "
-            "AND s.status = 'Active' AND m.term = ?",
-            (school_id(), int(grade), section, term),
+            "WHERE s.school_id = ? AND s.grade = ? AND s.stream = ? "
+            "AND s.section = ? AND s.status = 'Active' AND m.term = ?",
+            (school_id(), grade, stream, section, term),
         ).fetchall()
     finally:
         conn.close()
@@ -1510,18 +1876,33 @@ def fetch_class_report_data(grade, section, term):
 @login_required
 def class_report():
     """Show every student's marks, average, and rank for one class and term."""
-    grade, section, term = read_class_filters()
-    class_students, mark_rows = fetch_class_report_data(grade, section, term)
-    rows, subject_stats, summary = build_class_report(class_students, mark_rows)
+    grade, stream, section = read_class_selection(request.args)
+    term = read_term(request.args)
+    subjects = subjects_for(grade, stream)
+
+    denied = class_access_problem(grade, stream, section)
+    if denied:
+        class_students, mark_rows = [], []
+    else:
+        class_students, mark_rows = fetch_class_report_data(
+            grade, stream, section, term
+        )
+    rows, subject_stats, summary = build_class_report(
+        class_students, mark_rows, subjects
+    )
 
     return render_template(
         "class_report.html",
         rows=rows,
+        subjects=subjects,
         subject_stats=subject_stats,
         summary=summary,
         grade=grade,
+        stream=stream,
         section=section,
+        class_name=class_label(grade, stream, section),
         term=term,
+        denied=denied,
     )
 
 
@@ -1531,14 +1912,8 @@ def class_report():
 @app.route("/attendance", methods=["GET", "POST"])
 @login_required
 def attendance():
-    """Show and save daily attendance for one class (grade + section)."""
-    grade = request.values.get("grade", "9")
-    if grade not in [str(g) for g in GRADES]:
-        grade = "9"
-
-    section = request.values.get("section", "A")
-    if section not in SECTIONS:
-        section = "A"
+    """Show and save daily attendance for one class."""
+    grade, stream, section = read_class_selection(request.values)
 
     try:
         selected_date = date.fromisoformat(request.values.get("date", ""))
@@ -1546,14 +1921,17 @@ def attendance():
         selected_date = today_local()
     date_iso = selected_date.isoformat()
 
+    denied = class_access_problem(grade, stream, section)
+
+    if request.method == "POST" and denied:
+        flash(denied, "error")
+        return redirect(url_for("attendance"))
+
     conn = get_db()
     try:
-        class_students = conn.execute(
-            "SELECT * FROM students "
-            "WHERE school_id = ? AND grade = ? AND section = ? "
-            "AND status = 'Active' ORDER BY name, id",
-            (school_id(), int(grade), section),
-        ).fetchall()
+        class_students = [] if denied else fetch_class_students(
+            conn, grade, stream, section
+        )
 
         if request.method == "POST":
             # Only students of this class (and so of this school) are saved.
@@ -1572,7 +1950,11 @@ def attendance():
                 )
             flash("Attendance saved.", "success")
             return redirect(
-                url_for("attendance", grade=grade, section=section, date=date_iso)
+                url_for(
+                    "attendance",
+                    cls=class_value(grade, stream, section),
+                    date=date_iso,
+                )
             )
 
         rows = conn.execute(
@@ -1597,8 +1979,11 @@ def attendance():
         records=records,
         summary=summary,
         grade=grade,
+        stream=stream,
         section=section,
+        class_name=class_label(grade, stream, section),
         date_iso=date_iso,
+        denied=denied,
     )
 
 
@@ -1609,33 +1994,33 @@ def attendance():
 @login_required
 def marks():
     """Show and save marks for one class, subject, and term."""
-    grade = request.values.get("grade", "9")
-    if grade not in [str(g) for g in GRADES]:
-        grade = "9"
+    grade, stream, section = read_class_selection(request.values)
+    term = read_term(request.values)
 
-    section = request.values.get("section", "A")
-    if section not in SECTIONS:
-        section = "A"
+    # Only the subjects this class studies can be chosen.
+    subjects = subjects_for(grade, stream)
+    requested_subject = request.values.get("subject")
+    subject = requested_subject if requested_subject in subjects else subjects[0]
 
-    subject = request.values.get("subject", SUBJECTS[0])
-    if subject not in SUBJECTS:
-        subject = SUBJECTS[0]
+    denied = class_access_problem(grade, stream, section)
 
-    term = request.values.get("term", TERMS[0])
-    if term not in TERMS:
-        term = TERMS[0]
+    if request.method == "POST" and denied:
+        flash(denied, "error")
+        return redirect(url_for("marks"))
+
+    if request.method == "POST" and requested_subject not in subjects:
+        # Never save a score under a different subject than the one sent.
+        flash("That subject is not taught in this class.", "error")
+        return redirect(url_for("marks", cls=class_value(grade, stream, section)))
 
     errors = {}
     entered = {}
 
     conn = get_db()
     try:
-        class_students = conn.execute(
-            "SELECT * FROM students "
-            "WHERE school_id = ? AND grade = ? AND section = ? "
-            "AND status = 'Active' ORDER BY name, id",
-            (school_id(), int(grade), section),
-        ).fetchall()
+        class_students = [] if denied else fetch_class_students(
+            conn, grade, stream, section
+        )
 
         if request.method == "POST":
             # Only students of this class (and so of this school) are saved.
@@ -1672,8 +2057,7 @@ def marks():
                 return redirect(
                     url_for(
                         "marks",
-                        grade=grade,
-                        section=section,
+                        cls=class_value(grade, stream, section),
                         subject=subject,
                         term=term,
                     )
@@ -1714,9 +2098,13 @@ def marks():
         errors=errors,
         summary=summary,
         grade=grade,
+        stream=stream,
         section=section,
+        class_name=class_label(grade, stream, section),
         subject=subject,
+        subjects=subjects,
         term=term,
+        denied=denied,
     )
 
 
@@ -1741,9 +2129,11 @@ def export_page():
 @app.route("/students/export.csv")
 @admin_required
 def students_export():
-    """Download the student list (respecting the search and grade filters)."""
+    """Download the student list (respecting the search and class filters)."""
     query = request.args.get("q", "").strip()
     grade_filter = request.args.get("grade", "").strip()
+    stream_filter = request.args.get("stream", "").strip()
+    section_filter = request.args.get("section", "").strip()
 
     conditions = ["school_id = ?"]
     params = [school_id()]
@@ -1754,11 +2144,17 @@ def students_export():
     if grade_filter in [str(g) for g in GRADES]:
         conditions.append("grade = ?")
         params.append(int(grade_filter))
+    if stream_filter in ALL_STREAMS:
+        conditions.append("stream = ?")
+        params.append(stream_filter)
+    if section_filter in SECTIONS:
+        conditions.append("section = ?")
+        params.append(section_filter)
 
     sql = (
         "SELECT * FROM students WHERE "
         + " AND ".join(conditions)
-        + " ORDER BY grade, section, name, id"
+        + " ORDER BY grade, stream, section, name, id"
     )
 
     conn = get_db()
@@ -1772,6 +2168,7 @@ def students_export():
             s["id"],
             s["name"],
             s["grade"],
+            s["stream"],
             s["section"],
             s["gender"],
             s["parent_phone"],
@@ -1781,7 +2178,7 @@ def students_export():
     ]
     return csv_response(
         f"students_{today_local().isoformat()}.csv",
-        ["ID", "Name", "Grade", "Section", "Gender", "Parent Phone", "Status"],
+        ["ID", "Name", "Grade", "Stream", "Section", "Gender", "Parent Phone", "Status"],
         rows,
     )
 
@@ -1789,14 +2186,22 @@ def students_export():
 @app.route("/class-report/export.csv")
 @login_required
 def class_report_export():
-    """Download the class report for one grade, section, and term."""
-    grade, section, term = read_class_filters()
-    class_students, mark_rows = fetch_class_report_data(grade, section, term)
+    """Download the class report for one class and term."""
+    grade, stream, section = read_class_selection(request.args)
+    term = read_term(request.args)
+
+    denied = class_access_problem(grade, stream, section)
+    if denied:
+        flash(denied, "error")
+        return redirect(url_for("class_report"))
+
+    subjects = subjects_for(grade, stream)
+    class_students, mark_rows = fetch_class_report_data(grade, stream, section, term)
     report_rows, subject_stats, _summary = build_class_report(
-        class_students, mark_rows
+        class_students, mark_rows, subjects
     )
 
-    headers = ["Rank", "Name", *SUBJECTS, "Total", "Average", "Remark", "Result"]
+    headers = ["Rank", "Name", *subjects, "Total", "Average", "Remark", "Result"]
 
     def blank_if_missing(text):
         return "" if text == "—" else text
@@ -1825,9 +2230,12 @@ def class_report_export():
         values = [blank_if_missing(stat[key]) for stat in subject_stats]
         data.append(["", label, *values, "", "", "", ""])
 
+    class_part = f"grade{grade}_" + (
+        f"{stream.replace(' ', '-')}_" if is_senior(grade) else ""
+    )
     safe_term = term.replace(" ", "-")
     return csv_response(
-        f"class_report_grade{grade}_{section}_{safe_term}.csv", headers, data
+        f"class_report_{class_part}{section}_{safe_term}.csv", headers, data
     )
 
 
@@ -1839,11 +2247,11 @@ def marks_export():
     try:
         mark_rows = conn.execute(
             "SELECT s.id AS student_id, s.name AS name, s.grade AS grade, "
-            "s.section AS section, m.term AS term, m.subject AS subject, "
-            "m.score AS score "
+            "s.stream AS stream, s.section AS section, m.term AS term, "
+            "m.subject AS subject, m.score AS score "
             "FROM marks m JOIN students s ON s.id = m.student_id "
             "WHERE s.school_id = ? "
-            "ORDER BY s.grade, s.section, s.name, m.term, m.subject",
+            "ORDER BY s.grade, s.stream, s.section, s.name, m.term, m.subject",
             (school_id(),),
         ).fetchall()
     finally:
@@ -1854,6 +2262,7 @@ def marks_export():
             r["student_id"],
             r["name"],
             r["grade"],
+            r["stream"],
             r["section"],
             r["term"],
             r["subject"],
@@ -1863,7 +2272,7 @@ def marks_export():
     ]
     return csv_response(
         f"marks_{today_local().isoformat()}.csv",
-        ["Student ID", "Name", "Grade", "Section", "Term", "Subject", "Score"],
+        ["Student ID", "Name", "Grade", "Stream", "Section", "Term", "Subject", "Score"],
         rows,
     )
 
@@ -1876,22 +2285,31 @@ def attendance_export():
     try:
         attendance_rows = conn.execute(
             "SELECT s.id AS student_id, s.name AS name, s.grade AS grade, "
-            "s.section AS section, a.date AS day, a.status AS status "
+            "s.stream AS stream, s.section AS section, a.date AS day, "
+            "a.status AS status "
             "FROM attendance a JOIN students s ON s.id = a.student_id "
             "WHERE s.school_id = ? "
-            "ORDER BY a.date, s.grade, s.section, s.name",
+            "ORDER BY a.date, s.grade, s.stream, s.section, s.name",
             (school_id(),),
         ).fetchall()
     finally:
         conn.close()
 
     rows = [
-        [r["student_id"], r["name"], r["grade"], r["section"], r["day"], r["status"]]
+        [
+            r["student_id"],
+            r["name"],
+            r["grade"],
+            r["stream"],
+            r["section"],
+            r["day"],
+            r["status"],
+        ]
         for r in attendance_rows
     ]
     return csv_response(
         f"attendance_{today_local().isoformat()}.csv",
-        ["Student ID", "Name", "Grade", "Section", "Date", "Status"],
+        ["Student ID", "Name", "Grade", "Stream", "Section", "Date", "Status"],
         rows,
     )
 

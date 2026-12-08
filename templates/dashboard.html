@@ -8,20 +8,18 @@
     <p>Overview of {{ current_user.school_name }}.</p>
 </header>
 
-{% if stats.total == 0 %}
+{% if no_classes %}
+<div class="flash flash-error">You have no classes assigned yet. Please ask your school administrator to assign your classes.</div>
+{% elif stats.total == 0 and current_user.role == 'admin' %}
 <section class="panel section-gap">
     <h3>Welcome! Your school is empty.</h3>
     <p class="muted-note">Add your first student, or load a few sample students to try the app.</p>
-    {% if current_user.role == 'admin' %}
     <div class="header-actions">
         <a href="{{ url_for('add_student') }}" class="btn">+ Add Student</a>
         <form method="POST" action="{{ url_for('load_sample_data') }}">
             <button type="submit" class="btn btn-outline">Load Sample Students</button>
         </form>
     </div>
-    {% else %}
-    <p class="muted-note">Ask your school administrator to add students.</p>
-    {% endif %}
 </section>
 {% endif %}
 
@@ -98,7 +96,7 @@
         <tbody>
             {% for row in today_attendance.classes %}
             <tr>
-                <td>Grade {{ row.grade }} &middot; {{ row.section }}</td>
+                <td>{{ class_label(row.grade, row.stream, row.section) }}</td>
                 <td>{{ row.total }}</td>
                 <td>{{ row.Present }}</td>
                 <td>{{ row.Absent }}</td>
@@ -106,7 +104,7 @@
                 <td>{{ row.Pending }}</td>
                 <td>
                     <a class="table-link"
-                       href="{{ url_for('attendance', grade=row.grade, section=row.section, date=today_iso) }}">
+                       href="{{ url_for('attendance', cls=class_value(row.grade, row.stream, row.section), date=today_iso) }}">
                         {{ 'Take attendance' if row.Pending else 'View' }}
                     </a>
                 </td>
@@ -137,8 +135,7 @@
             <tr>
                 <th>ID</th>
                 <th>Name</th>
-                <th>Grade</th>
-                <th>Section</th>
+                <th>Class</th>
                 <th>Status</th>
             </tr>
         </thead>
@@ -147,8 +144,7 @@
             <tr>
                 <td>{{ student.id }}</td>
                 <td>{{ student.name }}</td>
-                <td>{{ student.grade }}</td>
-                <td>{{ student.section }}</td>
+                <td>{{ class_label(student.grade, student.stream, student.section) }}</td>
                 <td>
                     <span class="badge {{ 'badge-active' if student.status == 'Active' else 'badge-inactive' }}">
                         {{ student.status }}
@@ -156,7 +152,7 @@
                 </td>
             </tr>
             {% else %}
-            <tr><td colspan="5">No students found.</td></tr>
+            <tr><td colspan="4">No students found.</td></tr>
             {% endfor %}
         </tbody>
     </table>

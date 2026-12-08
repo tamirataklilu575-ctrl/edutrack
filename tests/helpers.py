@@ -7,6 +7,7 @@ import app as app_module
 VALID_STUDENT = {
     "name": "Test Student",
     "grade": "9",
+    "stream": "Common",
     "section": "A",
     "gender": "Male",
     "parent_phone": "",
@@ -60,6 +61,7 @@ def marks_data(**overrides):
     """Return valid marks form data for Grade 9 Section A (student 1)."""
     data = {
         "grade": "9",
+        "stream": "Common",
         "section": "A",
         "subject": "Mathematics",
         "term": "Semester 1",
@@ -73,7 +75,28 @@ def attendance_data(status="Present", day="2026-10-20", student_id=1):
     """Return attendance form data for Grade 9 Section A."""
     return {
         "grade": "9",
+        "stream": "Common",
         "section": "A",
         "date": day,
         f"status_{student_id}": status,
     }
+
+
+def user_id_of(login_name):
+    """Look up an account's ID directly in the database."""
+    conn = app_module.get_db()
+    try:
+        row = conn.execute(
+            "SELECT id FROM users WHERE login = ?", (login_name,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return row["id"]
+
+
+def assign_classes(admin_client, login_name, grade=9, stream="Common", sections=("A",)):
+    """Assign a teacher to sections of a grade, through the admin's form."""
+    return admin_client.post(
+        f"/users/{user_id_of(login_name)}/classes/add",
+        data={"grade": str(grade), "stream": stream, "sections": list(sections)},
+    )

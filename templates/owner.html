@@ -43,6 +43,7 @@
                 <th>Students</th>
                 <th>Users</th>
                 <th>Administrators</th>
+                <th>Danger zone</th>
             </tr>
         </thead>
         <tbody>
@@ -64,14 +65,31 @@
                                    autocomplete="new-password" required>
                             <button type="submit" class="btn btn-small">Reset Password</button>
                         </form>
+                        <form method="POST" action="{{ url_for('owner_set_admin_active', user_id=admin.id) }}">
+                            {% if admin.active %}
+                            <input type="hidden" name="active" value="0">
+                            <button type="submit" class="btn btn-small btn-outline">Disable</button>
+                            {% else %}
+                            <input type="hidden" name="active" value="1">
+                            <button type="submit" class="btn btn-small">Enable</button>
+                            {% endif %}
+                        </form>
                     </div>
                     {% else %}
                     —
                     {% endfor %}
                 </td>
+                <td>
+                    <form method="POST" action="{{ url_for('owner_delete_school', target_school_id=school.id) }}" class="inline-form"
+                          onsubmit="return confirm('Delete this school and ALL its data permanently?');">
+                        <input type="text" name="confirm_name" placeholder="Type the school name"
+                               autocomplete="off" required>
+                        <button type="submit" class="btn btn-small btn-danger">Delete School</button>
+                    </form>
+                </td>
             </tr>
             {% else %}
-            <tr><td colspan="5">No schools yet.</td></tr>
+            <tr><td colspan="6">No schools yet.</td></tr>
             {% endfor %}
         </tbody>
     </table>

@@ -65,5 +65,7 @@
 
         {% block content %}{% endblock %}
     </main>
+    <script id="curriculum" type="application/json">{{ curriculum|tojson }}</script>
+    <script src="{{ url_for('static', filename='js/class-picker.js') }}"></script>
 </body>
 </html>

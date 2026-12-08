@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}Teacher Classes{% endblock %}
+
+{% block content %}
+<header class="page-header page-header-row">
+    <div>
+        <h2>Classes of {{ teacher.login }}</h2>
+        <p>This teacher can see and manage only these classes.</p>
+    </div>
+    <a href="{{ url_for('user_list') }}" class="btn btn-secondary">Back to Users</a>
+</header>
+
+<section class="panel section-gap">
+    <h3>Assigned classes</h3>
+    {% if assigned %}
+    <div class="chip-list">
+        {% for item in assigned %}
+        <form method="POST" action="{{ url_for('remove_teacher_class', user_id=teacher.id) }}" class="chip">
+            <input type="hidden" name="cls" value="{{ item.value }}">
+            <span>{{ item.label }}</span>
+            <button type="submit" class="chip-remove" aria-label="Remove {{ item.label }}" title="Remove">&times;</button>
+        </form>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted-note">No classes assigned yet. This teacher cannot see any students.</p>
+    {% endif %}
+</section>
+
+<section class="panel form-panel wide-panel">
+    <h3>Assign classes</h3>
+    <p class="muted-note">Choose a grade (and a stream for grades 11 and 12), then tick one or more sections.</p>
+    <form method="POST" action="{{ url_for('add_teacher_classes', user_id=teacher.id) }}">
+        <div class="form-row">
+            <div class="form-group">
+                <label for="grade">Grade</label>
+                <select id="grade" name="grade" data-grade>
+                    {% for g in GRADES %}
+                    <option value="{{ g }}">Grade {{ g }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="stream">Stream</label>
+                <select id="stream" name="stream" data-stream>
+                    {% for s in STREAMS %}
+                    <option value="{{ s }}">{{ s }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label>Sections</label>
+            <div class="section-grid">
+                {% for s in SECTIONS %}
+                <label class="section-box">
+                    <input type="checkbox" name="sections" value="{{ s }}"> {{ s }}
+                </label>
+                {% endfor %}
+            </div>
+        </div>
+
+        <button type="submit" class="btn">Assign</button>
+    </form>
+</section>
+{% endblock %}

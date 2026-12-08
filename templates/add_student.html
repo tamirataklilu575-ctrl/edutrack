@@ -19,7 +19,7 @@
         <div class="form-row">
             <div class="form-group {{ 'has-error' if errors.grade }}">
                 <label for="grade">Grade</label>
-                <select id="grade" name="grade">
+                <select id="grade" name="grade" data-grade>
                     {% for g in GRADES %}
                     <option value="{{ g }}" {{ 'selected' if form.grade == g|string }}>Grade {{ g }}</option>
                     {% endfor %}
@@ -27,15 +27,25 @@
                 {% if errors.grade %}<span class="error-text">{{ errors.grade }}</span>{% endif %}
             </div>
 
-            <div class="form-group {{ 'has-error' if errors.section }}">
-                <label for="section">Section</label>
-                <select id="section" name="section">
-                    {% for s in SECTIONS %}
-                    <option value="{{ s }}" {{ 'selected' if form.section == s }}>Section {{ s }}</option>
+            <div class="form-group {{ 'has-error' if errors.stream }}">
+                <label for="stream">Stream</label>
+                <select id="stream" name="stream" data-stream>
+                    {% for s in STREAMS %}
+                    <option value="{{ s }}" {{ 'selected' if form.stream == s }}>{{ s }}</option>
                     {% endfor %}
                 </select>
-                {% if errors.section %}<span class="error-text">{{ errors.section }}</span>{% endif %}
+                {% if errors.stream %}<span class="error-text">{{ errors.stream }}</span>{% endif %}
             </div>
+        </div>
+
+        <div class="form-group {{ 'has-error' if errors.section }}">
+            <label for="section">Section</label>
+            <select id="section" name="section">
+                {% for s in SECTIONS %}
+                <option value="{{ s }}" {{ 'selected' if form.section == s }}>Section {{ s }}</option>
+                {% endfor %}
+            </select>
+            {% if errors.section %}<span class="error-text">{{ errors.section }}</span>{% endif %}
         </div>
 
         <div class="form-group {{ 'has-error' if errors.gender }}">

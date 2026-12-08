@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_class_picker.html" import class_picker with context %}
 
 {% block title %}Class Report{% endblock %}
 
@@ -9,24 +10,15 @@
         <p>Scores, averages, and ranks for a whole class.</p>
     </div>
     <div class="header-actions">
-        <a href="{{ url_for('class_report_export', grade=grade, section=section, term=term) }}" class="btn btn-outline">Export CSV</a>
+        <a href="{{ url_for('class_report_export', cls=class_value(grade, stream, section), term=term) }}" class="btn btn-outline">Export CSV</a>
         <button type="button" class="btn" onclick="window.print()">Print</button>
     </div>
 </header>
 
 <form method="GET" action="{{ url_for('class_report') }}"
       class="search-form filter-wrap no-print">
-    <select name="grade">
-        {% for g in GRADES %}
-        <option value="{{ g }}" {{ 'selected' if grade == g|string }}>Grade {{ g }}</option>
-        {% endfor %}
-    </select>
-    <select name="section">
-        {% for s in SECTIONS %}
-        <option value="{{ s }}" {{ 'selected' if section == s }}>Section {{ s }}</option>
-        {% endfor %}
-    </select>
-    <select name="term">
+    {{ class_picker(grade, stream, section) }}
+    <select name="term" aria-label="Semester">
         {% for t in TERMS %}
         <option value="{{ t }}" {{ 'selected' if term == t }}>{{ t }}</option>
         {% endfor %}
@@ -34,7 +26,9 @@
     <button type="submit" class="btn">Show</button>
 </form>
 
-{% if rows %}
+{% if denied %}
+<div class="flash flash-error">{{ denied }}</div>
+{% elif rows %}
 <section class="stats-grid">
     <div class="card">
         <span class="card-label">Students</span>
@@ -59,7 +53,7 @@
 <section class="panel">
     <div class="report-head">
         <h3>{{ current_user.school_name }}</h3>
-        <p>Class Report &middot; Grade {{ grade }} &middot; Section {{ section }} &middot; {{ term }}</p>
+        <p>Class Report &middot; {{ class_name }} &middot; {{ term }}</p>
     </div>
 
     <table class="class-table">
@@ -67,7 +61,7 @@
             <tr>
                 <th>Rank</th>
                 <th>Name</th>
-                {% for subject in SUBJECTS %}
+                {% for subject in subjects %}
                 <th class="num">{{ subject }}</th>
                 {% endfor %}
                 <th class="num">Total</th>
@@ -127,7 +121,7 @@
 </section>
 {% else %}
 <section class="panel">
-    <p>No active students in Grade {{ grade }} Section {{ section }}.</p>
+    <p>No active students in {{ class_name }}.</p>
 </section>
 {% endif %}
 {% endblock %}
